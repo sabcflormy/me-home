@@ -1,0 +1,298 @@
+package com.example.imnearhome;
+
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.IBinder;
+
+import java.lang.reflect.Constructor;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Foreground-сервис без единой строчки AndroidX — только платформенный SDK,
+ * т.к. собираем без Gradle/Maven и без доступа к google-репозиторию.
+ *
+ * Очередь повторных попыток: иногда Wi-Fi подключается раньше, чем
+ * появляется реальный интернет (роутер грузится, нет выхода наружу и т.п.),
+ * и SSH-команда не проходит. Если это случилось, правило кладётся в очередь
+ * и повторяется при первом же подтверждённом интернете — неважно, через
+ * какую сеть (Wi-Fi, мобильный интернет, другая точка доступа).
+ */
+public class HomeAutomationService extends Service {
+
+    private static final int NOTIFICATION_ID = 42;
+    private static final String CHANNEL_ID = "home_automation_channel";
+    private static final int MAX_RETRY_ATTEMPTS = 5;
+
+    private ConnectivityManager connectivityManager;
+    private ExecutorService executor;
+    private String lastHandledSsid = null;
+
+    private static class PendingRetry {
+        final CredentialsStore.TriggerRule rule;
+        final String ssid;
+        int attempts = 0;
+
+        PendingRetry(CredentialsStore.TriggerRule rule, String ssid) {
+            this.rule = rule;
+            this.ssid = ssid;
+        }
+    }
+
+    private final List<PendingRetry> pendingRetries = new ArrayList<PendingRetry>();
+
+    private final ConnectivityManager.NetworkCallback wifiCallback =
+            new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onAvailable(Network network) {
+            Logger.log(getApplicationContext(), "onAvailable: сеть появилась, проверяю тип");
+            NetworkCapabilities caps = connectivityManager.getNetworkCapabilities(network);
+            if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                Logger.log(getApplicationContext(), "onAvailable: это не Wi-Fi (или caps=null), игнорирую");
+                return;
+            }
+
+            String ssid = currentSsid();
+            Logger.log(getApplicationContext(), "onAvailable: определён SSID = " + ssid);
+            if (ssid == null) {
+                Logger.log(getApplicationContext(), "SSID не удалось прочитать — проверьте разрешение геолокации и что служба геолокации включена");
+                return;
+            }
+            if (ssid.equals(lastHandledSsid)) {
+                Logger.log(getApplicationContext(), "SSID совпадает с уже обработанным (" + ssid + "), пропускаю повтор");
+                return;
+            }
+            lastHandledSsid = ssid;
+            onWifiConnected(ssid);
+        }
+
+        @Override
+        public void onLost(Network network) {
+            Logger.log(getApplicationContext(), "onLost: сеть потеряна, сбрасываю lastHandledSsid");
+            lastHandledSsid = null;
+        }
+    };
+
+    /**
+     * Отдельный колбэк без привязки к Wi-Fi — следит за любой сетью (Wi-Fi,
+     * мобильный интернет, что угодно), у которой Android подтвердил реальный
+     * рабочий интернет (NET_CAPABILITY_VALIDATED). Именно это событие
+     * означает "теперь можно повторить то, что раньше не прошло".
+     */
+    private final ConnectivityManager.NetworkCallback internetCallback =
+            new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                retryPendingIfAny();
+            }
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        Logger.log(getApplicationContext(), "=== Служба HomeAutomationService: onCreate (запуск) ===");
+        executor = Executors.newSingleThreadExecutor();
+        connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        startInForeground();
+
+        NetworkRequest wifiRequest = new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build();
+        connectivityManager.registerNetworkCallback(wifiRequest, wifiCallback);
+
+        NetworkRequest internetRequest = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+        connectivityManager.registerNetworkCallback(internetRequest, internetCallback);
+
+        Logger.log(getApplicationContext(), "NetworkCallback-и зарегистрированы (Wi-Fi + проверка интернета для повторных попыток)");
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_STICKY;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onDestroy() {
+        Logger.log(getApplicationContext(), "=== Служба HomeAutomationService: onDestroy (остановлена системой или пользователем) ===");
+        try {
+            connectivityManager.unregisterNetworkCallback(wifiCallback);
+        } catch (Exception ignored) {
+        }
+        try {
+            connectivityManager.unregisterNetworkCallback(internetCallback);
+        } catch (Exception ignored) {
+        }
+        executor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private String currentSsid() {
+        WifiManager wifiManager =
+                (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        WifiInfo info = wifiManager.getConnectionInfo();
+        if (info == null) return null;
+        String ssid = info.getSSID();
+        if (ssid == null || ssid.equals("<unknown ssid>")) return null;
+        if (ssid.startsWith("\"") && ssid.endsWith("\"")) {
+            ssid = ssid.substring(1, ssid.length() - 1);
+        }
+        return ssid;
+    }
+
+    private void onWifiConnected(final String ssid) {
+        final CredentialsStore store = new CredentialsStore(getApplicationContext());
+        final CredentialsStore.RouterConfig router = store.getRouterConfig();
+        if (router == null) {
+            Logger.log(getApplicationContext(), "Роутер не настроен (нет сохранённого IP/логина/пароля) — нечего выполнять");
+            return;
+        }
+        final CredentialsStore.TriggerRule rule = store.findRule(ssid);
+        if (rule == null) {
+            Logger.log(getApplicationContext(), "Для SSID \"" + ssid + "\" нет сохранённого правила — проверьте точное совпадение имени сети");
+            return;
+        }
+
+        Logger.log(getApplicationContext(), "Найдено правило \"" + rule.label + "\", подключаюсь по SSH к " + router.host + ":" + router.port);
+
+        final String fullCommand = rule.command + " " + SshExecutor.shellQuote(ssid);
+
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                SshExecutor.Result result;
+                try {
+                    result = SshExecutor.runCommand(
+                            router.host, router.port, router.username, router.password, fullCommand);
+                } catch (Throwable t) {
+                    result = SshExecutor.Result.fail(t.getClass().getSimpleName() + ": " + t.getMessage());
+                }
+                Logger.log(getApplicationContext(), result.success
+                        ? "SSH выполнено успешно. Вывод: " + result.output
+                        : "SSH ОШИБКА: " + result.error);
+                updateNotification(result.success
+                        ? "Выполнено: " + rule.label
+                        : "Ошибка (\"" + rule.label + "\"): " + result.error);
+
+                if (!result.success) {
+                    synchronized (pendingRetries) {
+                        pendingRetries.add(new PendingRetry(rule, ssid));
+                    }
+                    Logger.log(getApplicationContext(),
+                            "Правило \"" + rule.label + "\" поставлено в очередь на повтор — сработает при первом же подтверждённом интернете");
+                }
+            }
+        });
+    }
+
+    private void retryPendingIfAny() {
+        final List<PendingRetry> toRetry;
+        synchronized (pendingRetries) {
+            if (pendingRetries.isEmpty()) return;
+            toRetry = new ArrayList<PendingRetry>(pendingRetries);
+        }
+
+        final CredentialsStore store = new CredentialsStore(getApplicationContext());
+        final CredentialsStore.RouterConfig router = store.getRouterConfig();
+        if (router == null) return;
+
+        for (final PendingRetry pending : toRetry) {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    Logger.log(getApplicationContext(), "Повтор правила \"" + pending.rule.label
+                            + "\" (попытка " + (pending.attempts + 1) + "/" + MAX_RETRY_ATTEMPTS + ") — интернет подтверждён");
+                    String fullCommand = pending.rule.command + " " + SshExecutor.shellQuote(pending.ssid);
+                    SshExecutor.Result result;
+                    try {
+                        result = SshExecutor.runCommand(
+                                router.host, router.port, router.username, router.password, fullCommand);
+                    } catch (Throwable t) {
+                        result = SshExecutor.Result.fail(t.getClass().getSimpleName() + ": " + t.getMessage());
+                    }
+
+                    if (result.success) {
+                        synchronized (pendingRetries) {
+                            pendingRetries.remove(pending);
+                        }
+                        Logger.log(getApplicationContext(), "Повтор правила \"" + pending.rule.label + "\" удался. Вывод: " + result.output);
+                        updateNotification("Выполнено (повтор): " + pending.rule.label);
+                    } else {
+                        pending.attempts++;
+                        Logger.log(getApplicationContext(), "Повтор правила \"" + pending.rule.label
+                                + "\" снова не удался: " + result.error);
+                        if (pending.attempts >= MAX_RETRY_ATTEMPTS) {
+                            synchronized (pendingRetries) {
+                                pendingRetries.remove(pending);
+                            }
+                            Logger.log(getApplicationContext(), "Правило \"" + pending.rule.label
+                                    + "\" снято с очереди — исчерпаны попытки (" + MAX_RETRY_ATTEMPTS + ")");
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    private void startInForeground() {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            try {
+                Class<?> channelClass = Class.forName("android.app.NotificationChannel");
+                Constructor<?> ctor = channelClass.getConstructor(String.class, CharSequence.class, int.class);
+                Object channel = ctor.newInstance(CHANNEL_ID, "Мониторинг Wi-Fi", 2 /* IMPORTANCE_LOW */);
+                Object nm = getSystemService(NOTIFICATION_SERVICE);
+                nm.getClass().getMethod("createNotificationChannel", channelClass).invoke(nm, channel);
+            } catch (Exception ignored) {
+            }
+        }
+        startForeground(NOTIFICATION_ID, buildNotification("Слежу за подключением к домашней сети"));
+    }
+
+    private void updateNotification(String text) {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        nm.notify(NOTIFICATION_ID, buildNotification(text));
+    }
+
+    @SuppressWarnings("deprecation")
+    private Notification buildNotification(String text) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            try {
+                Constructor<Notification.Builder> ctor =
+                        Notification.Builder.class.getConstructor(android.content.Context.class, String.class);
+                Notification.Builder builder = ctor.newInstance(this, CHANNEL_ID);
+                builder.setContentTitle("Me home")
+                        .setContentText(text)
+                        .setSmallIcon(android.R.drawable.ic_menu_compass)
+                        .setOngoing(true);
+                return builder.build();
+            } catch (Exception ignored) {
+            }
+        }
+        Notification.Builder builder = new Notification.Builder(this);
+        builder.setContentTitle("Me home")
+                .setContentText(text)
+                .setSmallIcon(android.R.drawable.ic_menu_compass)
+                .setOngoing(true);
+        return builder.build();
+    }
+}

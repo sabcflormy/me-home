@@ -1,0 +1,5 @@
+bin/
+out/
+*.class
+*.dex
+*.apk
