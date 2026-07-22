@@ -8,6 +8,8 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -18,9 +20,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Правила SSID -> роутер + команда. Настройка самих роутеров (алиасы, адреса,
- * пароль) вынесена в RoutersActivity — здесь только выбор из уже созданных
- * роутеров через выпадающий список.
+ * Правила SSID -> (роутер по SSH ИЛИ локально через root) -> команда.
+ * Настройка самих роутеров вынесена в RoutersActivity.
  */
 public class RouterRulesActivity extends Activity {
 
@@ -31,6 +32,8 @@ public class RouterRulesActivity extends Activity {
 
     private EditText ssidInput, commandInput, labelInput;
     private Spinner routerSpinner;
+    private RadioGroup executionModeGroup;
+    private RadioButton sshRadio, localRadio;
     private Button addRuleBtn;
     private List<CredentialsStore.RouterProfile> spinnerRouters = new ArrayList<CredentialsStore.RouterProfile>();
 
@@ -44,10 +47,28 @@ public class RouterRulesActivity extends Activity {
         ssidInput = new EditText(this);
         ssidInput.setHint("SSID домашней сети");
 
+        sshRadio = new RadioButton(this);
+        sshRadio.setText("По SSH (роутер)");
+        sshRadio.setChecked(true);
+
+        localRadio = new RadioButton(this);
+        localRadio.setText("Локально на этом телефоне (нужен root)");
+
+        executionModeGroup = new RadioGroup(this);
+        executionModeGroup.setOrientation(RadioGroup.VERTICAL);
+        executionModeGroup.addView(sshRadio);
+        executionModeGroup.addView(localRadio);
+        executionModeGroup.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(RadioGroup group, int checkedId) {
+                updateModeVisibility();
+            }
+        });
+
         routerSpinner = new Spinner(this);
 
         commandInput = new EditText(this);
-        commandInput.setHint("Команда на роутере, напр. sh /root/scripts/arrive-home.sh");
+        commandInput.setHint("Команда, напр. sh /root/scripts/arrive-home.sh (или локальная команда для root-режима)");
 
         labelInput = new EditText(this);
         labelInput.setHint("Название правила (для уведомления)");
@@ -79,23 +100,29 @@ public class RouterRulesActivity extends Activity {
                     statusText.setText("Укажите SSID — без него правило никогда не сработает");
                     return;
                 }
-                if (spinnerRouters.isEmpty()) {
-                    statusText.setText("Сначала создайте хотя бы один роутер (кнопка \"Управление роутерами\")");
-                    return;
+
+                boolean isLocal = localRadio.isChecked();
+                String routerId = null;
+                if (!isLocal) {
+                    if (spinnerRouters.isEmpty()) {
+                        statusText.setText("Сначала создайте хотя бы один роутер (кнопка \"Управление роутерами\")");
+                        return;
+                    }
+                    int pos = routerSpinner.getSelectedItemPosition();
+                    if (pos < 0 || pos >= spinnerRouters.size()) {
+                        statusText.setText("Выберите роутер из списка");
+                        return;
+                    }
+                    routerId = spinnerRouters.get(pos).id;
                 }
-                int pos = routerSpinner.getSelectedItemPosition();
-                if (pos < 0 || pos >= spinnerRouters.size()) {
-                    statusText.setText("Выберите роутер из списка");
-                    return;
-                }
-                String routerId = spinnerRouters.get(pos).id;
 
                 List<CredentialsStore.TriggerRule> rules =
                         new ArrayList<CredentialsStore.TriggerRule>(store.getRules());
                 String label = labelInput.getText().toString().trim();
                 if (label.length() == 0) label = ssid;
                 CredentialsStore.TriggerRule newRule = new CredentialsStore.TriggerRule(
-                        ssid, routerId, commandInput.getText().toString().trim(), label);
+                        ssid, routerId, commandInput.getText().toString().trim(), label,
+                        isLocal ? CredentialsStore.TriggerRule.EXEC_LOCAL : CredentialsStore.TriggerRule.EXEC_SSH);
 
                 if (editingIndex >= 0 && editingIndex < rules.size()) {
                     rules.set(editingIndex, newRule);
@@ -140,9 +167,10 @@ public class RouterRulesActivity extends Activity {
         layout.addView(title);
         UiUtils.addSpaced(this, layout, manageRoutersBtn, 8);
 
-        layout.addView(UiUtils.header(this, "Правило: SSID -> роутер -> команда"));
+        layout.addView(UiUtils.header(this, "Правило"));
         UiUtils.addSpaced(this, layout, ssidInput, 0);
-        UiUtils.addSpaced(this, layout, routerSpinner, 8);
+        UiUtils.addSpaced(this, layout, executionModeGroup, 8);
+        UiUtils.addSpaced(this, layout, routerSpinner, 4);
         UiUtils.addSpaced(this, layout, commandInput, 8);
         UiUtils.addSpaced(this, layout, labelInput, 4);
         UiUtils.addSpaced(this, layout, addRuleBtn, 6);
@@ -157,15 +185,19 @@ public class RouterRulesActivity extends Activity {
         setContentView(scrollView);
 
         refreshRouterSpinner();
+        updateModeVisibility();
         refreshRulesList();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        // Список роутеров мог измениться на экране RoutersActivity.
         refreshRouterSpinner();
         refreshRulesList();
+    }
+
+    private void updateModeVisibility() {
+        routerSpinner.setVisibility(localRadio.isChecked() ? View.GONE : View.VISIBLE);
     }
 
     private void refreshRouterSpinner() {
@@ -195,6 +227,8 @@ public class RouterRulesActivity extends Activity {
     private void stopEditing() {
         editingIndex = -1;
         addRuleBtn.setText("Добавить правило");
+        sshRadio.setChecked(true);
+        updateModeVisibility();
     }
 
     private void startEditing(int index, CredentialsStore.TriggerRule rule) {
@@ -202,14 +236,21 @@ public class RouterRulesActivity extends Activity {
         ssidInput.setText(rule.ssid);
         commandInput.setText(rule.command);
         labelInput.setText(rule.label);
-        selectRouterInSpinner(rule.routerId);
+        boolean isLocal = CredentialsStore.TriggerRule.EXEC_LOCAL.equals(rule.executionMode);
+        localRadio.setChecked(isLocal);
+        sshRadio.setChecked(!isLocal);
+        if (!isLocal) selectRouterInSpinner(rule.routerId);
+        updateModeVisibility();
         addRuleBtn.setText("Сохранить изменения");
         statusText.setText("Редактирование правила \"" + rule.label + "\" — измените поля выше и нажмите \"Сохранить изменения\"");
     }
 
-    private String routerAliasFor(String routerId) {
-        CredentialsStore.RouterProfile r = store.findRouter(routerId);
-        return r == null ? "(роутер удалён)" : r.alias;
+    private String targetDescriptionFor(CredentialsStore.TriggerRule rule) {
+        if (CredentialsStore.TriggerRule.EXEC_LOCAL.equals(rule.executionMode)) {
+            return "локально (root на этом телефоне)";
+        }
+        CredentialsStore.RouterProfile r = store.findRouter(rule.routerId);
+        return "роутер: " + (r == null ? "(роутер удалён)" : r.alias);
     }
 
     private void refreshRulesList() {
@@ -235,7 +276,7 @@ public class RouterRulesActivity extends Activity {
             card.setBackground(bg);
 
             TextView text = new TextView(this);
-            text.setText(rule.label + "  [" + rule.ssid + "]\nроутер: " + routerAliasFor(rule.routerId)
+            text.setText(rule.label + "  [" + rule.ssid + "]\n" + targetDescriptionFor(rule)
                     + "\n" + rule.command);
             text.setTextSize(13);
             card.addView(text);
@@ -285,7 +326,11 @@ public class RouterRulesActivity extends Activity {
                     ssidInput.setText(rule.ssid);
                     commandInput.setText(rule.command);
                     labelInput.setText(rule.label + " (копия)");
-                    selectRouterInSpinner(rule.routerId);
+                    boolean isLocal = CredentialsStore.TriggerRule.EXEC_LOCAL.equals(rule.executionMode);
+                    localRadio.setChecked(isLocal);
+                    sshRadio.setChecked(!isLocal);
+                    if (!isLocal) selectRouterInSpinner(rule.routerId);
+                    updateModeVisibility();
                     statusText.setText("Поля заполнены копией правила \"" + rule.label + "\" — поправьте и нажмите \"Добавить правило\"");
                 }
             });
@@ -321,19 +366,23 @@ public class RouterRulesActivity extends Activity {
 
     private void runTest(final CredentialsStore.TriggerRule rule) {
         try {
-            final CredentialsStore.RouterProfile router = store.findRouter(rule.routerId);
-            if (router == null) {
+            final boolean isLocal = CredentialsStore.TriggerRule.EXEC_LOCAL.equals(rule.executionMode);
+            final CredentialsStore.RouterProfile router = isLocal ? null : store.findRouter(rule.routerId);
+            if (!isLocal && router == null) {
                 Logger.log(this, "РУЧНОЙ ТЕСТ невозможен: у правила не выбран роутер");
                 return;
             }
             final String fullCommand = rule.command + " " + SshExecutor.shellQuote(rule.ssid);
-            Logger.log(this, "РУЧНОЙ ТЕСТ правила \"" + rule.label + "\" -> роутер \"" + router.alias + "\"");
+            Logger.log(this, "РУЧНОЙ ТЕСТ правила \"" + rule.label + "\" -> "
+                    + (isLocal ? "локально (root)" : "роутер \"" + router.alias + "\""));
             testExecutor.execute(new Runnable() {
                 @Override
                 public void run() {
                     SshExecutor.Result result;
                     try {
-                        result = SshExecutor.runCommandWithFailover(router, fullCommand);
+                        result = isLocal
+                                ? LocalExecutor.runCommand(fullCommand)
+                                : SshExecutor.runCommandWithFailover(router, fullCommand);
                     } catch (Throwable t) {
                         result = null;
                         Logger.log(RouterRulesActivity.this,
@@ -347,7 +396,7 @@ public class RouterRulesActivity extends Activity {
                 }
             });
         } catch (Throwable t) {
-            Logger.log(this, "РУЧНОЙ ТЕСТ: ошибка ДО запуска SSH: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            Logger.log(this, "РУЧНОЙ ТЕСТ: ошибка ДО запуска: " + t.getClass().getSimpleName() + ": " + t.getMessage());
         }
     }
 }

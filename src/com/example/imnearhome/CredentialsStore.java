@@ -64,16 +64,21 @@ public class CredentialsStore {
     }
 
     public static class TriggerRule {
+        public static final String EXEC_SSH = "SSH";
+        public static final String EXEC_LOCAL = "LOCAL";
+
         public final String ssid;
         public final String routerId;
         public final String command;
         public final String label;
+        public final String executionMode;
 
-        public TriggerRule(String ssid, String routerId, String command, String label) {
+        public TriggerRule(String ssid, String routerId, String command, String label, String executionMode) {
             this.ssid = ssid;
             this.routerId = routerId;
             this.command = command;
             this.label = label;
+            this.executionMode = executionMode == null ? EXEC_SSH : executionMode;
         }
     }
 
@@ -113,7 +118,7 @@ public class CredentialsStore {
             List<TriggerRule> migratedRules = new ArrayList<TriggerRule>();
             for (TriggerRule r : rules) {
                 String rid = (r.routerId == null || r.routerId.length() == 0) ? newId : r.routerId;
-                migratedRules.add(new TriggerRule(r.ssid, rid, r.command, r.label));
+                migratedRules.add(new TriggerRule(r.ssid, rid, r.command, r.label, r.executionMode));
             }
             saveRules(migratedRules);
         }
@@ -189,7 +194,8 @@ public class CredentialsStore {
                         obj.getString("ssid"),
                         obj.optString("routerId", null),
                         obj.getString("command"),
-                        obj.getString("label")));
+                        obj.getString("label"),
+                        obj.optString("executionMode", TriggerRule.EXEC_SSH)));
             }
         } catch (JSONException ignored) {
         }
@@ -212,6 +218,7 @@ public class CredentialsStore {
                 obj.put("routerId", r.routerId == null ? "" : r.routerId);
                 obj.put("command", r.command);
                 obj.put("label", r.label);
+                obj.put("executionMode", r.executionMode);
                 arr.put(obj);
             } catch (JSONException ignored) {
             }

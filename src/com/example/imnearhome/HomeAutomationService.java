@@ -167,14 +167,16 @@ public class HomeAutomationService extends Service {
             Logger.log(getApplicationContext(), "Для SSID \"" + ssid + "\" нет сохранённого правила — проверьте точное совпадение имени сети");
             return;
         }
-        final CredentialsStore.RouterProfile router = store.findRouter(rule.routerId);
-        if (router == null) {
+
+        final boolean isLocal = CredentialsStore.TriggerRule.EXEC_LOCAL.equals(rule.executionMode);
+        final CredentialsStore.RouterProfile router = isLocal ? null : store.findRouter(rule.routerId);
+        if (!isLocal && router == null) {
             Logger.log(getApplicationContext(), "У правила \"" + rule.label + "\" не выбран роутер (или он был удалён) — нечего выполнять");
             return;
         }
 
-        Logger.log(getApplicationContext(), "Найдено правило \"" + rule.label + "\", роутер \"" + router.alias
-                + "\" (" + router.addresses.size() + " адрес(ов)), подключаюсь по SSH");
+        Logger.log(getApplicationContext(), "Найдено правило \"" + rule.label + "\" ("
+                + (isLocal ? "локально, root" : "роутер \"" + router.alias + "\", " + router.addresses.size() + " адрес(ов)") + ")");
 
         final String fullCommand = rule.command + " " + SshExecutor.shellQuote(ssid);
 
@@ -183,18 +185,22 @@ public class HomeAutomationService extends Service {
             public void run() {
                 SshExecutor.Result result;
                 try {
-                    result = SshExecutor.runCommandWithFailover(router, fullCommand);
+                    result = isLocal
+                            ? LocalExecutor.runCommand(fullCommand)
+                            : SshExecutor.runCommandWithFailover(router, fullCommand);
                 } catch (Throwable t) {
                     result = SshExecutor.Result.fail(t.getClass().getSimpleName() + ": " + t.getMessage());
                 }
                 Logger.log(getApplicationContext(), result.success
-                        ? "SSH выполнено успешно. Вывод: " + result.output
-                        : "SSH ОШИБКА: " + result.error);
+                        ? (isLocal ? "Локально выполнено успешно. Вывод: " : "SSH выполнено успешно. Вывод: ") + result.output
+                        : (isLocal ? "ЛОКАЛЬНАЯ ОШИБКА: " : "SSH ОШИБКА: ") + result.error);
                 updateNotification(result.success
                         ? "Выполнено: " + rule.label
                         : "Ошибка (\"" + rule.label + "\"): " + result.error);
 
-                if (!result.success) {
+                // Локальное выполнение не зависит от сети — если оно не удалось,
+                // это не проблема связи, повтор "когда появится интернет" не поможет.
+                if (!result.success && !isLocal) {
                     synchronized (pendingRetries) {
                         pendingRetries.add(new PendingRetry(rule, ssid));
                     }
