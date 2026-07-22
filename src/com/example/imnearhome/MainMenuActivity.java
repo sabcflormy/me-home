@@ -26,7 +26,7 @@ public class MainMenuActivity extends Activity {
         layout.setPadding(UiUtils.dp(this, 16), UiUtils.dp(this, 16), UiUtils.dp(this, 16), UiUtils.dp(this, 24));
 
         TextView title = new TextView(this);
-        title.setText("Me home  v1.1");
+        title.setText("Me home  v1.2");
         title.setTextSize(22);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         layout.addView(title);
@@ -46,8 +46,19 @@ public class MainMenuActivity extends Activity {
         });
         UiUtils.addSpaced(this, layout, permBtn, 20);
 
+        Button routersBtn = new Button(this);
+        routersBtn.setText("Роутеры");
+        UiUtils.compact(this, routersBtn);
+        routersBtn.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                startActivity(new Intent(MainMenuActivity.this, RoutersActivity.class));
+            }
+        });
+        UiUtils.addSpaced(this, layout, routersBtn, 8);
+
         Button routerBtn = new Button(this);
-        routerBtn.setText("Роутер и правила");
+        routerBtn.setText("Правила");
         UiUtils.compact(this, routerBtn);
         routerBtn.setOnClickListener(new android.view.View.OnClickListener() {
             @Override

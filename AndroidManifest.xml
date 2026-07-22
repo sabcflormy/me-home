@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.imnearhome"
-    android:versionCode="2"
-    android:versionName="1.1">
+    android:versionCode="3"
+    android:versionName="1.2">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="26" />
 
@@ -38,6 +38,7 @@
         </activity>
 
         <activity android:name=".PermissionsActivity" android:exported="false" />
+        <activity android:name=".RoutersActivity" android:exported="false" />
         <activity android:name=".RouterRulesActivity" android:exported="false" />
         <activity android:name=".LogActivity" android:exported="false" />
 

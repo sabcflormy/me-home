@@ -162,18 +162,19 @@ public class HomeAutomationService extends Service {
 
     private void onWifiConnected(final String ssid) {
         final CredentialsStore store = new CredentialsStore(getApplicationContext());
-        final CredentialsStore.RouterConfig router = store.getRouterConfig();
-        if (router == null) {
-            Logger.log(getApplicationContext(), "Роутер не настроен (нет сохранённого IP/логина/пароля) — нечего выполнять");
-            return;
-        }
         final CredentialsStore.TriggerRule rule = store.findRule(ssid);
         if (rule == null) {
             Logger.log(getApplicationContext(), "Для SSID \"" + ssid + "\" нет сохранённого правила — проверьте точное совпадение имени сети");
             return;
         }
+        final CredentialsStore.RouterProfile router = store.findRouter(rule.routerId);
+        if (router == null) {
+            Logger.log(getApplicationContext(), "У правила \"" + rule.label + "\" не выбран роутер (или он был удалён) — нечего выполнять");
+            return;
+        }
 
-        Logger.log(getApplicationContext(), "Найдено правило \"" + rule.label + "\", подключаюсь по SSH к " + router.host + ":" + router.port);
+        Logger.log(getApplicationContext(), "Найдено правило \"" + rule.label + "\", роутер \"" + router.alias
+                + "\" (" + router.addresses.size() + " адрес(ов)), подключаюсь по SSH");
 
         final String fullCommand = rule.command + " " + SshExecutor.shellQuote(ssid);
 
@@ -182,8 +183,7 @@ public class HomeAutomationService extends Service {
             public void run() {
                 SshExecutor.Result result;
                 try {
-                    result = SshExecutor.runCommand(
-                            router.host, router.port, router.username, router.password, fullCommand);
+                    result = SshExecutor.runCommandWithFailover(router, fullCommand);
                 } catch (Throwable t) {
                     result = SshExecutor.Result.fail(t.getClass().getSimpleName() + ": " + t.getMessage());
                 }
@@ -213,10 +213,17 @@ public class HomeAutomationService extends Service {
         }
 
         final CredentialsStore store = new CredentialsStore(getApplicationContext());
-        final CredentialsStore.RouterConfig router = store.getRouterConfig();
-        if (router == null) return;
 
         for (final PendingRetry pending : toRetry) {
+            final CredentialsStore.RouterProfile router = store.findRouter(pending.rule.routerId);
+            if (router == null) {
+                synchronized (pendingRetries) {
+                    pendingRetries.remove(pending);
+                }
+                Logger.log(getApplicationContext(), "Правило \"" + pending.rule.label
+                        + "\" снято с очереди — роутер больше не найден");
+                continue;
+            }
             executor.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -225,8 +232,7 @@ public class HomeAutomationService extends Service {
                     String fullCommand = pending.rule.command + " " + SshExecutor.shellQuote(pending.ssid);
                     SshExecutor.Result result;
                     try {
-                        result = SshExecutor.runCommand(
-                                router.host, router.port, router.username, router.password, fullCommand);
+                        result = SshExecutor.runCommandWithFailover(router, fullCommand);
                     } catch (Throwable t) {
                         result = SshExecutor.Result.fail(t.getClass().getSimpleName() + ": " + t.getMessage());
                     }

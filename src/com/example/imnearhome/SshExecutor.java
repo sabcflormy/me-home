@@ -109,4 +109,27 @@ public class SshExecutor {
             if (session != null) session.disconnect();
         }
     }
+
+    /**
+     * Пробует адреса роутера по очереди (основной первым, дальше резервные),
+     * пока один из них не ответит успешно. Если ни один не ответил —
+     * возвращает Result.fail с перечислением того, что случилось на каждом
+     * адресе (полезно для лога, чтобы понять, где именно затык).
+     */
+    public static Result runCommandWithFailover(CredentialsStore.RouterProfile router, String command) {
+        if (router == null || router.addresses.isEmpty()) {
+            return Result.fail("У роутера нет ни одного адреса");
+        }
+        StringBuilder failures = new StringBuilder();
+        for (CredentialsStore.RouterAddress addr : router.addresses) {
+            Result r = runCommand(addr.host, addr.port, router.username, router.password, command);
+            if (r.success) {
+                return r;
+            }
+            if (failures.length() > 0) failures.append(" | ");
+            failures.append(addr.label).append(" (").append(addr.host).append(":").append(addr.port)
+                    .append("): ").append(r.error);
+        }
+        return Result.fail("Ни один адрес не ответил. " + failures);
+    }
 }

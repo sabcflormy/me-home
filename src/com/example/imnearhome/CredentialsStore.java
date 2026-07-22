@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -20,34 +21,57 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 /**
- * IP/логин/пароль роутера и список правил SSID -> команда.
- * Пароль шифруется через Android Keystore (AES/GCM). EncryptedSharedPreferences
- * (androidx.security) сознательно не используется — библиотека deprecated
- * с апреля 2025, а нам к тому же и Maven недоступен для её загрузки.
+ * Роутеры (с алиасами и несколькими адресами на роутер — основной + резервные)
+ * и правила SSID -> роутер + команда. Пароль каждого роутера шифруется через
+ * Android Keystore (AES/GCM), общим мастер-ключом на всё приложение.
+ *
+ * До этой версии был только ОДИН общий роутер (router_host/router_user/...).
+ * При первом запуске после обновления старый формат автоматически
+ * переносится в новый как первый профиль с алиасом "Роутер" — см. migrateIfNeeded().
  */
 public class CredentialsStore {
 
-    public static class RouterConfig {
+    public static class RouterAddress {
         public final String host;
         public final int port;
-        public final String username;
-        public final String password;
+        public final String label;
 
-        public RouterConfig(String host, int port, String username, String password) {
+        public RouterAddress(String host, int port, String label) {
             this.host = host;
             this.port = port;
+            this.label = label;
+        }
+    }
+
+    public static class RouterProfile {
+        public final String id;
+        public final String alias;
+        public final String username;
+        public final String password;
+        public final List<RouterAddress> addresses;
+
+        public RouterProfile(String id, String alias, String username, String password, List<RouterAddress> addresses) {
+            this.id = id;
+            this.alias = alias;
             this.username = username;
             this.password = password;
+            this.addresses = addresses;
+        }
+
+        public RouterAddress primaryAddress() {
+            return addresses.isEmpty() ? null : addresses.get(0);
         }
     }
 
     public static class TriggerRule {
         public final String ssid;
+        public final String routerId;
         public final String command;
         public final String label;
 
-        public TriggerRule(String ssid, String command, String label) {
+        public TriggerRule(String ssid, String routerId, String command, String label) {
             this.ssid = ssid;
+            this.routerId = routerId;
             this.command = command;
             this.label = label;
         }
@@ -59,26 +83,101 @@ public class CredentialsStore {
     public CredentialsStore(Context context) {
         prefs = context.getApplicationContext()
                 .getSharedPreferences("router_config", Context.MODE_PRIVATE);
+        migrateIfNeeded();
     }
 
-    public RouterConfig getRouterConfig() {
-        String host = prefs.getString("router_host", null);
-        String username = prefs.getString("router_user", null);
-        if (host == null || username == null) return null;
-        int port = prefs.getInt("router_port", 22);
-        String password = readPassword();
-        if (password == null) return null;
-        return new RouterConfig(host, port, username, password);
+    // ---------- Миграция со старой версии (один общий роутер) ----------
+
+    private void migrateIfNeeded() {
+        boolean alreadyMigrated = prefs.contains("routers");
+        String oldHost = prefs.getString("router_host", null);
+        if (alreadyMigrated || oldHost == null) return;
+
+        String oldUser = prefs.getString("router_user", null);
+        int oldPort = prefs.getInt("router_port", 22);
+        String oldPassword = readPasswordRaw("pwd_iv", "pwd_data");
+
+        String newId = UUID.randomUUID().toString();
+        List<RouterAddress> addresses = new ArrayList<RouterAddress>();
+        addresses.add(new RouterAddress(oldHost, oldPort, "Основной"));
+        RouterProfile migrated = new RouterProfile(newId, "Роутер", oldUser,
+                oldPassword == null ? "" : oldPassword, addresses);
+
+        List<RouterProfile> routers = new ArrayList<RouterProfile>();
+        routers.add(migrated);
+        saveRouters(routers);
+
+        // Старые правила ссылались на единственный роутер неявно — привязываем их к нему.
+        List<TriggerRule> rules = getRules();
+        if (!rules.isEmpty()) {
+            List<TriggerRule> migratedRules = new ArrayList<TriggerRule>();
+            for (TriggerRule r : rules) {
+                String rid = (r.routerId == null || r.routerId.length() == 0) ? newId : r.routerId;
+                migratedRules.add(new TriggerRule(r.ssid, rid, r.command, r.label));
+            }
+            saveRules(migratedRules);
+        }
     }
 
-    public void saveRouterConfig(String host, int port, String username, String password) {
-        prefs.edit()
-                .putString("router_host", host)
-                .putInt("router_port", port)
-                .putString("router_user", username)
-                .apply();
-        writePassword(password);
+    // ---------- Роутеры ----------
+
+    public List<RouterProfile> getRouters() {
+        List<RouterProfile> result = new ArrayList<RouterProfile>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("routers", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.getJSONObject(i);
+                List<RouterAddress> addresses = new ArrayList<RouterAddress>();
+                JSONArray addrArr = obj.getJSONArray("addresses");
+                for (int j = 0; j < addrArr.length(); j++) {
+                    JSONObject a = addrArr.getJSONObject(j);
+                    addresses.add(new RouterAddress(a.getString("host"), a.getInt("port"), a.getString("label")));
+                }
+                String password = decrypt(obj.optString("pwd_iv", null), obj.optString("pwd_data", null));
+                result.add(new RouterProfile(obj.getString("id"), obj.getString("alias"),
+                        obj.getString("username"), password == null ? "" : password, addresses));
+            }
+        } catch (JSONException ignored) {
+        }
+        return result;
     }
+
+    public RouterProfile findRouter(String id) {
+        if (id == null) return null;
+        for (RouterProfile r : getRouters()) {
+            if (r.id.equals(id)) return r;
+        }
+        return null;
+    }
+
+    public void saveRouters(List<RouterProfile> routers) {
+        JSONArray arr = new JSONArray();
+        for (RouterProfile r : routers) {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("id", r.id);
+                obj.put("alias", r.alias);
+                obj.put("username", r.username);
+                String[] enc = encrypt(r.password);
+                obj.put("pwd_iv", enc[0]);
+                obj.put("pwd_data", enc[1]);
+                JSONArray addrArr = new JSONArray();
+                for (RouterAddress a : r.addresses) {
+                    JSONObject ao = new JSONObject();
+                    ao.put("host", a.host);
+                    ao.put("port", a.port);
+                    ao.put("label", a.label);
+                    addrArr.put(ao);
+                }
+                obj.put("addresses", addrArr);
+                arr.put(obj);
+            } catch (JSONException ignored) {
+            }
+        }
+        prefs.edit().putString("routers", arr.toString()).apply();
+    }
+
+    // ---------- Правила ----------
 
     public List<TriggerRule> getRules() {
         List<TriggerRule> result = new ArrayList<TriggerRule>();
@@ -87,7 +186,10 @@ public class CredentialsStore {
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject obj = arr.getJSONObject(i);
                 result.add(new TriggerRule(
-                        obj.getString("ssid"), obj.getString("command"), obj.getString("label")));
+                        obj.getString("ssid"),
+                        obj.optString("routerId", null),
+                        obj.getString("command"),
+                        obj.getString("label")));
             }
         } catch (JSONException ignored) {
         }
@@ -107,6 +209,7 @@ public class CredentialsStore {
             try {
                 JSONObject obj = new JSONObject();
                 obj.put("ssid", r.ssid);
+                obj.put("routerId", r.routerId == null ? "" : r.routerId);
                 obj.put("command", r.command);
                 obj.put("label", r.label);
                 arr.put(obj);
@@ -115,6 +218,8 @@ public class CredentialsStore {
         }
         prefs.edit().putString("rules", arr.toString()).apply();
     }
+
+    // ---------- Шифрование через Android Keystore ----------
 
     private SecretKey getOrCreateSecretKey() throws Exception {
         KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
@@ -132,24 +237,23 @@ public class CredentialsStore {
         return generator.generateKey();
     }
 
-    private void writePassword(String password) {
+    /** Возвращает {ivBase64, dataBase64}. */
+    private String[] encrypt(String plain) {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey());
-            byte[] encrypted = cipher.doFinal(password.getBytes("UTF-8"));
-            prefs.edit()
-                    .putString("pwd_iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
-                    .putString("pwd_data", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-                    .apply();
+            byte[] encrypted = cipher.doFinal(plain.getBytes("UTF-8"));
+            return new String[]{
+                    Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP),
+                    Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            };
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
     }
 
-    private String readPassword() {
-        String ivB64 = prefs.getString("pwd_iv", null);
-        String dataB64 = prefs.getString("pwd_data", null);
-        if (ivB64 == null || dataB64 == null) return null;
+    private String decrypt(String ivB64, String dataB64) {
+        if (ivB64 == null || dataB64 == null || ivB64.length() == 0 || dataB64.length() == 0) return null;
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             GCMParameterSpec spec = new GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP));
@@ -158,5 +262,9 @@ public class CredentialsStore {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private String readPasswordRaw(String ivKey, String dataKey) {
+        return decrypt(prefs.getString(ivKey, null), prefs.getString(dataKey, null));
     }
 }
