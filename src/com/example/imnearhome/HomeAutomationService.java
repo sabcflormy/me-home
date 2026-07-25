@@ -37,7 +37,7 @@ public class HomeAutomationService extends Service {
 
     private ConnectivityManager connectivityManager;
     private ExecutorService executor;
-    private String lastHandledSsid = null;
+    private static final long TRIGGER_COOLDOWN_MS = 3 * 60 * 1000L; // 3 минуты
 
     private static class PendingRetry {
         final CredentialsStore.TriggerRule rule;
@@ -69,18 +69,24 @@ public class HomeAutomationService extends Service {
                 Logger.log(getApplicationContext(), "SSID не удалось прочитать — проверьте разрешение геолокации и что служба геолокации включена");
                 return;
             }
-            if (ssid.equals(lastHandledSsid)) {
-                Logger.log(getApplicationContext(), "SSID совпадает с уже обработанным (" + ssid + "), пропускаю повтор");
+            // Постоянная (не только в памяти) защита от повтора: если служба
+            // перезапустилась (MIUI её убила и подняла заново), обычная
+            // переменная в памяти обнулилась бы и то же самое "новое"
+            // подключение снова бы сработало — отсюда были повторные
+            // срабатывания через секунды-минуты. SharedPreferences переживают
+            // перезапуск службы, поэтому здесь так.
+            if (recentlyTriggered(ssid)) {
+                Logger.log(getApplicationContext(), "SSID \"" + ssid + "\" уже срабатывал недавно (меньше "
+                        + (TRIGGER_COOLDOWN_MS / 1000) + " сек назад) — пропускаю, чтобы не спамить");
                 return;
             }
-            lastHandledSsid = ssid;
+            markTriggered(ssid);
             onWifiConnected(ssid);
         }
 
         @Override
         public void onLost(Network network) {
-            Logger.log(getApplicationContext(), "onLost: сеть потеряна, сбрасываю lastHandledSsid");
-            lastHandledSsid = null;
+            Logger.log(getApplicationContext(), "onLost: сеть потеряна");
         }
     };
 
@@ -120,6 +126,14 @@ public class HomeAutomationService extends Service {
         connectivityManager.registerNetworkCallback(internetRequest, internetCallback);
 
         Logger.log(getApplicationContext(), "NetworkCallback-и зарегистрированы (Wi-Fi + проверка интернета для повторных попыток)");
+
+        // Два независимых уровня защиты от того, что MIUI/HyperOS убивает
+        // службу: JobScheduler (системный механизм) и AlarmManager (другая
+        // подсистема) — оба проверяют раз в ~15-17 минут, жива ли служба,
+        // и поднимают её заново, если нет. Ни один способ не переживает
+        // всех прошивок в одиночку, поэтому их два.
+        WatchdogJobService.schedule(getApplicationContext());
+        WatchdogAlarmReceiver.scheduleNext(getApplicationContext());
     }
 
     @Override
@@ -158,6 +172,19 @@ public class HomeAutomationService extends Service {
             ssid = ssid.substring(1, ssid.length() - 1);
         }
         return ssid;
+    }
+
+    private boolean recentlyTriggered(String ssid) {
+        android.content.SharedPreferences prefs =
+                getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
+        long last = prefs.getLong("last_fired_" + ssid, 0);
+        return System.currentTimeMillis() - last < TRIGGER_COOLDOWN_MS;
+    }
+
+    private void markTriggered(String ssid) {
+        android.content.SharedPreferences prefs =
+                getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
+        prefs.edit().putLong("last_fired_" + ssid, System.currentTimeMillis()).apply();
     }
 
     private void onWifiConnected(final String ssid) {
