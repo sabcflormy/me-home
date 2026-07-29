@@ -37,7 +37,7 @@ public class HomeAutomationService extends Service {
 
     private ConnectivityManager connectivityManager;
     private ExecutorService executor;
-    private static final long TRIGGER_COOLDOWN_MS = 3 * 60 * 1000L; // 3 минуты
+    private static final long TRIGGER_COOLDOWN_MS = 5 * 60 * 1000L; // 5 минут (было 3 — реальный лог показал колебания шире)
 
     private static class PendingRetry {
         final CredentialsStore.TriggerRule rule;
@@ -69,18 +69,22 @@ public class HomeAutomationService extends Service {
                 Logger.log(getApplicationContext(), "SSID не удалось прочитать — проверьте разрешение геолокации и что служба геолокации включена");
                 return;
             }
-            // Постоянная (не только в памяти) защита от повтора: если служба
-            // перезапустилась (MIUI её убила и подняла заново), обычная
-            // переменная в памяти обнулилась бы и то же самое "новое"
-            // подключение снова бы сработало — отсюда были повторные
-            // срабатывания через секунды-минуты. SharedPreferences переживают
-            // перезапуск службы, поэтому здесь так.
-            if (recentlyTriggered(ssid)) {
-                Logger.log(getApplicationContext(), "SSID \"" + ssid + "\" уже срабатывал недавно (меньше "
-                        + (TRIGGER_COOLDOWN_MS / 1000) + " сек назад) — пропускаю, чтобы не спамить");
+            // Постоянный (не только в памяти) И ОБЩИЙ (не по каждому SSID
+            // отдельно) cooldown. Причина: пользователь показал реальный лог,
+            // где рядом с домом видно НЕСКОЛЬКО РАЗНЫХ, никак не связанных
+            // роутеров (не диапазоны одного, не меш-сеть) — телефон сам
+            // переключается между ними за секунды-минуты по своим причинам
+            // (сила сигнала и т.п.). Cooldown "по каждому SSID" от этого не
+            // защищал, т.к. каждое новое имя сети — для него "другое событие".
+            // Общий cooldown просто говорит "что-то уже сработало недавно,
+            // не важно что именно" — и не пытается угадывать, связаны сети
+            // между собой или нет.
+            if (recentlyTriggeredAny()) {
+                Logger.log(getApplicationContext(), "Какое-то правило уже срабатывало недавно (меньше "
+                        + (TRIGGER_COOLDOWN_MS / 1000) + " сек назад) — пропускаю SSID \"" + ssid + "\", чтобы не спамить");
                 return;
             }
-            markTriggered(ssid);
+            markTriggeredNow();
             onWifiConnected(ssid);
         }
 
@@ -174,17 +178,17 @@ public class HomeAutomationService extends Service {
         return ssid;
     }
 
-    private boolean recentlyTriggered(String ssid) {
+    private boolean recentlyTriggeredAny() {
         android.content.SharedPreferences prefs =
                 getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
-        long last = prefs.getLong("last_fired_" + ssid, 0);
+        long last = prefs.getLong("last_fired_any", 0);
         return System.currentTimeMillis() - last < TRIGGER_COOLDOWN_MS;
     }
 
-    private void markTriggered(String ssid) {
+    private void markTriggeredNow() {
         android.content.SharedPreferences prefs =
                 getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
-        prefs.edit().putLong("last_fired_" + ssid, System.currentTimeMillis()).apply();
+        prefs.edit().putLong("last_fired_any", System.currentTimeMillis()).apply();
     }
 
     private void onWifiConnected(final String ssid) {
