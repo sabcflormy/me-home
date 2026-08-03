@@ -37,7 +37,8 @@ public class HomeAutomationService extends Service {
 
     private ConnectivityManager connectivityManager;
     private ExecutorService executor;
-    private static final long TRIGGER_COOLDOWN_MS = 5 * 60 * 1000L; // 5 минут (было 3 — реальный лог показал колебания шире)
+    private static final long TRIGGER_COOLDOWN_MS = 5 * 60 * 1000L; // 5 минут — окно подавления повторов для ОДНОГО правила
+    private static final long MIN_GENUINE_GAP_MS = 25 * 1000L; // разрыв связи короче этого — считаем "морганием", не настоящим уходом
 
     private static class PendingRetry {
         final CredentialsStore.TriggerRule rule;
@@ -69,28 +70,36 @@ public class HomeAutomationService extends Service {
                 Logger.log(getApplicationContext(), "SSID не удалось прочитать — проверьте разрешение геолокации и что служба геолокации включена");
                 return;
             }
-            // Постоянный (не только в памяти) И ОБЩИЙ (не по каждому SSID
-            // отдельно) cooldown. Причина: пользователь показал реальный лог,
-            // где рядом с домом видно НЕСКОЛЬКО РАЗНЫХ, никак не связанных
-            // роутеров (не диапазоны одного, не меш-сеть) — телефон сам
-            // переключается между ними за секунды-минуты по своим причинам
-            // (сила сигнала и т.п.). Cooldown "по каждому SSID" от этого не
-            // защищал, т.к. каждое новое имя сети — для него "другое событие".
-            // Общий cooldown просто говорит "что-то уже сработало недавно,
-            // не важно что именно" — и не пытается угадывать, связаны сети
-            // между собой или нет.
-            if (recentlyTriggeredAny()) {
-                Logger.log(getApplicationContext(), "Какое-то правило уже срабатывало недавно (меньше "
-                        + (TRIGGER_COOLDOWN_MS / 1000) + " сек назад) — пропускаю SSID \"" + ssid + "\", чтобы не спамить");
+
+            CredentialsStore store = new CredentialsStore(getApplicationContext());
+            CredentialsStore.TriggerRule rule = store.findRuleForSsid(ssid);
+            if (rule == null) {
+                Logger.log(getApplicationContext(), "Для SSID \"" + ssid + "\" нет сохранённого правила — проверьте точное совпадение имени сети");
                 return;
             }
-            markTriggeredNow();
-            onWifiConnected(ssid);
+
+            // Cooldown привязан к ПРАВИЛУ (его id) — правило может объединять
+            // несколько разных SSID в одну группу (см. RouterRulesActivity),
+            // так что переключение между НИМИ не считается новым событием.
+            // Но если разрыв связи был достаточно долгим — считаем это
+            // настоящим новым событием (ушёл и вернулся, пусть даже быстро)
+            // и срабатываем сразу, даже если cooldown ещё не истёк.
+            long sinceLoss = System.currentTimeMillis() - getLastLostTime();
+            boolean genuineNewArrival = sinceLoss >= MIN_GENUINE_GAP_MS;
+
+            if (!genuineNewArrival && recentlyTriggered(rule.id)) {
+                Logger.log(getApplicationContext(), "Правило \"" + rule.label + "\" уже срабатывало недавно, а разрыв связи был коротким ("
+                        + (sinceLoss / 1000) + " сек) — похоже на моргание между сетями, пропускаю SSID \"" + ssid + "\"");
+                return;
+            }
+            markTriggered(rule.id);
+            onWifiConnected(ssid, rule);
         }
 
         @Override
         public void onLost(Network network) {
             Logger.log(getApplicationContext(), "onLost: сеть потеряна");
+            markLostNow();
         }
     };
 
@@ -178,26 +187,33 @@ public class HomeAutomationService extends Service {
         return ssid;
     }
 
-    private boolean recentlyTriggeredAny() {
+    private boolean recentlyTriggered(String ruleId) {
         android.content.SharedPreferences prefs =
                 getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
-        long last = prefs.getLong("last_fired_any", 0);
+        long last = prefs.getLong("last_fired_rule_" + ruleId, 0);
         return System.currentTimeMillis() - last < TRIGGER_COOLDOWN_MS;
     }
 
-    private void markTriggeredNow() {
+    private void markTriggered(String ruleId) {
         android.content.SharedPreferences prefs =
                 getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
-        prefs.edit().putLong("last_fired_any", System.currentTimeMillis()).apply();
+        prefs.edit().putLong("last_fired_rule_" + ruleId, System.currentTimeMillis()).apply();
     }
 
-    private void onWifiConnected(final String ssid) {
+    private long getLastLostTime() {
+        android.content.SharedPreferences prefs =
+                getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
+        return prefs.getLong("last_lost_any", 0);
+    }
+
+    private void markLostNow() {
+        android.content.SharedPreferences prefs =
+                getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
+        prefs.edit().putLong("last_lost_any", System.currentTimeMillis()).apply();
+    }
+
+    private void onWifiConnected(final String ssid, final CredentialsStore.TriggerRule rule) {
         final CredentialsStore store = new CredentialsStore(getApplicationContext());
-        final CredentialsStore.TriggerRule rule = store.findRule(ssid);
-        if (rule == null) {
-            Logger.log(getApplicationContext(), "Для SSID \"" + ssid + "\" нет сохранённого правила — проверьте точное совпадение имени сети");
-            return;
-        }
 
         final boolean isLocal = CredentialsStore.TriggerRule.EXEC_LOCAL.equals(rule.executionMode);
         final CredentialsStore.RouterProfile router = isLocal ? null : store.findRouter(rule.routerId);

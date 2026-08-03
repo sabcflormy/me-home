@@ -16,17 +16,23 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Правила SSID -> (роутер по SSH ИЛИ локально через root) -> команда.
+ * Правила: ГРУППА SSID -> (роутер по SSH ИЛИ локально через root) -> команда.
+ * Несколько SSID в одной группе (например разные, никак не связанные
+ * роутеры рядом с домом) считаются ОДНИМ правилом — переключение телефона
+ * между ними внутри cooldown-окна не считается новым событием, а вот
+ * действительно другое правило (другое место) — считается независимо.
  * Настройка самих роутеров вынесена в RoutersActivity.
  */
 public class RouterRulesActivity extends Activity {
 
     private CredentialsStore store;
     private LinearLayout rulesListContainer;
+    private LinearLayout workingSsidsContainer;
     private TextView statusText;
     private final ExecutorService testExecutor = Executors.newSingleThreadExecutor();
 
@@ -36,8 +42,9 @@ public class RouterRulesActivity extends Activity {
     private RadioButton sshRadio, localRadio;
     private Button addRuleBtn;
     private List<CredentialsStore.RouterProfile> spinnerRouters = new ArrayList<CredentialsStore.RouterProfile>();
+    private final List<String> workingSsids = new ArrayList<String>();
 
-    private int editingIndex = -1;
+    private String editingRuleId = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -45,7 +52,27 @@ public class RouterRulesActivity extends Activity {
         store = new CredentialsStore(this);
 
         ssidInput = new EditText(this);
-        ssidInput.setHint("SSID домашней сети");
+        ssidInput.setHint("SSID сети (можно добавить несколько в одну группу)");
+
+        workingSsidsContainer = new LinearLayout(this);
+        workingSsidsContainer.setOrientation(LinearLayout.VERTICAL);
+
+        Button addSsidBtn = new Button(this);
+        addSsidBtn.setText("Добавить SSID в группу этого правила");
+        UiUtils.compact(this, addSsidBtn);
+        addSsidBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String ssid = ssidInput.getText().toString().trim();
+                if (ssid.length() == 0) {
+                    statusText.setText("Введите SSID перед добавлением");
+                    return;
+                }
+                if (!workingSsids.contains(ssid)) workingSsids.add(ssid);
+                ssidInput.getText().clear();
+                refreshWorkingSsidsList();
+            }
+        });
 
         sshRadio = new RadioButton(this);
         sshRadio.setText("По SSH (роутер)");
@@ -95,9 +122,8 @@ public class RouterRulesActivity extends Activity {
         addRuleBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String ssid = ssidInput.getText().toString().trim();
-                if (ssid.length() == 0) {
-                    statusText.setText("Укажите SSID — без него правило никогда не сработает");
+                if (workingSsids.isEmpty()) {
+                    statusText.setText("Добавьте хотя бы один SSID в группу (кнопка выше)");
                     return;
                 }
 
@@ -119,25 +145,29 @@ public class RouterRulesActivity extends Activity {
                 List<CredentialsStore.TriggerRule> rules =
                         new ArrayList<CredentialsStore.TriggerRule>(store.getRules());
                 String label = labelInput.getText().toString().trim();
-                if (label.length() == 0) label = ssid;
+                if (label.length() == 0) label = workingSsids.get(0);
+
+                String ruleId = editingRuleId != null ? editingRuleId : UUID.randomUUID().toString();
                 CredentialsStore.TriggerRule newRule = new CredentialsStore.TriggerRule(
-                        ssid, routerId, commandInput.getText().toString().trim(), label,
+                        ruleId, new ArrayList<String>(workingSsids), routerId,
+                        commandInput.getText().toString().trim(), label,
                         isLocal ? CredentialsStore.TriggerRule.EXEC_LOCAL : CredentialsStore.TriggerRule.EXEC_SSH);
 
-                if (editingIndex >= 0 && editingIndex < rules.size()) {
-                    rules.set(editingIndex, newRule);
-                    statusText.setText("Правило обновлено: " + label);
-                    Logger.log(RouterRulesActivity.this, "Изменено правило \"" + label + "\"");
-                } else {
-                    rules.add(newRule);
-                    statusText.setText("Правило добавлено: " + label);
-                    Logger.log(RouterRulesActivity.this, "Добавлено правило \"" + label + "\" для SSID \"" + ssid + "\"");
+                boolean replaced = false;
+                for (int i = 0; i < rules.size(); i++) {
+                    if (rules.get(i).id.equals(ruleId)) {
+                        rules.set(i, newRule);
+                        replaced = true;
+                        break;
+                    }
                 }
+                if (!replaced) rules.add(newRule);
+
                 store.saveRules(rules);
-                stopEditing();
-                ssidInput.getText().clear();
-                commandInput.getText().clear();
-                labelInput.getText().clear();
+                statusText.setText((replaced ? "Правило обновлено: " : "Правило добавлено: ") + label);
+                Logger.log(RouterRulesActivity.this, (replaced ? "Изменено правило \"" : "Добавлено правило \"") + label
+                        + "\" для SSID: " + workingSsids);
+                resetForm();
                 refreshRulesList();
             }
         });
@@ -148,10 +178,7 @@ public class RouterRulesActivity extends Activity {
         cancelEditBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                stopEditing();
-                ssidInput.getText().clear();
-                commandInput.getText().clear();
-                labelInput.getText().clear();
+                resetForm();
                 statusText.setText("Редактирование отменено");
             }
         });
@@ -168,8 +195,16 @@ public class RouterRulesActivity extends Activity {
         UiUtils.addSpaced(this, layout, manageRoutersBtn, 8);
 
         layout.addView(UiUtils.header(this, "Правило"));
-        UiUtils.addSpaced(this, layout, ssidInput, 0);
-        UiUtils.addSpaced(this, layout, executionModeGroup, 8);
+
+        TextView ssidGroupHeader = new TextView(this);
+        ssidGroupHeader.setText("SSID в группе этого правила (переключение между ними не считается новым событием):");
+        ssidGroupHeader.setTextSize(12);
+        UiUtils.addSpaced(this, layout, ssidGroupHeader, 0);
+        UiUtils.addSpaced(this, layout, workingSsidsContainer, 4);
+        UiUtils.addSpaced(this, layout, ssidInput, 8);
+        UiUtils.addSpaced(this, layout, addSsidBtn, 4);
+
+        UiUtils.addSpaced(this, layout, executionModeGroup, 12);
         UiUtils.addSpaced(this, layout, routerSpinner, 4);
         UiUtils.addSpaced(this, layout, commandInput, 8);
         UiUtils.addSpaced(this, layout, labelInput, 4);
@@ -185,6 +220,7 @@ public class RouterRulesActivity extends Activity {
         setContentView(scrollView);
 
         refreshRouterSpinner();
+        refreshWorkingSsidsList();
         updateModeVisibility();
         refreshRulesList();
     }
@@ -224,16 +260,59 @@ public class RouterRulesActivity extends Activity {
         }
     }
 
-    private void stopEditing() {
-        editingIndex = -1;
+    private void refreshWorkingSsidsList() {
+        workingSsidsContainer.removeAllViews();
+        if (workingSsids.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Пока пусто — добавьте SSID ниже");
+            empty.setTextSize(12);
+            workingSsidsContainer.addView(empty);
+            return;
+        }
+        for (int i = 0; i < workingSsids.size(); i++) {
+            final int index = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+
+            TextView text = new TextView(this);
+            text.setText("• " + workingSsids.get(i));
+            text.setTextSize(13);
+            text.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(text);
+
+            Button removeBtn = new Button(this);
+            removeBtn.setText("Убрать");
+            UiUtils.compact(this, removeBtn);
+            removeBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    workingSsids.remove(index);
+                    refreshWorkingSsidsList();
+                }
+            });
+            row.addView(removeBtn);
+
+            workingSsidsContainer.addView(row);
+        }
+    }
+
+    private void resetForm() {
+        editingRuleId = null;
+        workingSsids.clear();
+        ssidInput.getText().clear();
+        commandInput.getText().clear();
+        labelInput.getText().clear();
         addRuleBtn.setText("Добавить правило");
         sshRadio.setChecked(true);
         updateModeVisibility();
+        refreshWorkingSsidsList();
     }
 
-    private void startEditing(int index, CredentialsStore.TriggerRule rule) {
-        editingIndex = index;
-        ssidInput.setText(rule.ssid);
+    private void startEditing(CredentialsStore.TriggerRule rule) {
+        editingRuleId = rule.id;
+        workingSsids.clear();
+        workingSsids.addAll(rule.ssids);
         commandInput.setText(rule.command);
         labelInput.setText(rule.label);
         boolean isLocal = CredentialsStore.TriggerRule.EXEC_LOCAL.equals(rule.executionMode);
@@ -242,6 +321,7 @@ public class RouterRulesActivity extends Activity {
         if (!isLocal) selectRouterInSpinner(rule.routerId);
         updateModeVisibility();
         addRuleBtn.setText("Сохранить изменения");
+        refreshWorkingSsidsList();
         statusText.setText("Редактирование правила \"" + rule.label + "\" — измените поля выше и нажмите \"Сохранить изменения\"");
     }
 
@@ -263,10 +343,7 @@ public class RouterRulesActivity extends Activity {
             rulesListContainer.addView(empty);
             return;
         }
-        for (int i = 0; i < rules.size(); i++) {
-            final int index = i;
-            final CredentialsStore.TriggerRule rule = rules.get(i);
-
+        for (final CredentialsStore.TriggerRule rule : rules) {
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(UiUtils.dp(this, 10), UiUtils.dp(this, 8), UiUtils.dp(this, 10), UiUtils.dp(this, 8));
@@ -275,8 +352,14 @@ public class RouterRulesActivity extends Activity {
             bg.setCornerRadius(UiUtils.dp(this, 8));
             card.setBackground(bg);
 
+            StringBuilder ssidSummary = new StringBuilder();
+            for (int i = 0; i < rule.ssids.size(); i++) {
+                if (i > 0) ssidSummary.append(", ");
+                ssidSummary.append(rule.ssids.get(i));
+            }
+
             TextView text = new TextView(this);
-            text.setText(rule.label + "  [" + rule.ssid + "]\n" + targetDescriptionFor(rule)
+            text.setText(rule.label + "  [" + ssidSummary + "]\n" + targetDescriptionFor(rule)
                     + "\n" + rule.command);
             text.setTextSize(13);
             card.addView(text);
@@ -308,7 +391,7 @@ public class RouterRulesActivity extends Activity {
             editBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    startEditing(index, rule);
+                    startEditing(rule);
                 }
             });
             buttonRow.addView(editBtn, marginLp1);
@@ -322,8 +405,9 @@ public class RouterRulesActivity extends Activity {
             duplicateBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    stopEditing();
-                    ssidInput.setText(rule.ssid);
+                    editingRuleId = null;
+                    workingSsids.clear();
+                    workingSsids.addAll(rule.ssids);
                     commandInput.setText(rule.command);
                     labelInput.setText(rule.label + " (копия)");
                     boolean isLocal = CredentialsStore.TriggerRule.EXEC_LOCAL.equals(rule.executionMode);
@@ -331,6 +415,8 @@ public class RouterRulesActivity extends Activity {
                     sshRadio.setChecked(!isLocal);
                     if (!isLocal) selectRouterInSpinner(rule.routerId);
                     updateModeVisibility();
+                    addRuleBtn.setText("Добавить правило");
+                    refreshWorkingSsidsList();
                     statusText.setText("Поля заполнены копией правила \"" + rule.label + "\" — поправьте и нажмите \"Добавить правило\"");
                 }
             });
@@ -347,9 +433,14 @@ public class RouterRulesActivity extends Activity {
                 public void onClick(View v) {
                     List<CredentialsStore.TriggerRule> current =
                             new ArrayList<CredentialsStore.TriggerRule>(store.getRules());
-                    current.remove(index);
+                    for (int i = 0; i < current.size(); i++) {
+                        if (current.get(i).id.equals(rule.id)) {
+                            current.remove(i);
+                            break;
+                        }
+                    }
                     store.saveRules(current);
-                    if (editingIndex == index) stopEditing();
+                    if (rule.id.equals(editingRuleId)) resetForm();
                     refreshRulesList();
                 }
             });
@@ -372,7 +463,8 @@ public class RouterRulesActivity extends Activity {
                 Logger.log(this, "РУЧНОЙ ТЕСТ невозможен: у правила не выбран роутер");
                 return;
             }
-            final String fullCommand = rule.command + " " + SshExecutor.shellQuote(rule.ssid);
+            String testSsid = rule.ssids.isEmpty() ? "" : rule.ssids.get(0);
+            final String fullCommand = rule.command + " " + SshExecutor.shellQuote(testSsid);
             Logger.log(this, "РУЧНОЙ ТЕСТ правила \"" + rule.label + "\" -> "
                     + (isLocal ? "локально (root)" : "роутер \"" + router.alias + "\""));
             testExecutor.execute(new Runnable() {

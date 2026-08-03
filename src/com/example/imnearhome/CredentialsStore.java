@@ -67,18 +67,24 @@ public class CredentialsStore {
         public static final String EXEC_SSH = "SSH";
         public static final String EXEC_LOCAL = "LOCAL";
 
-        public final String ssid;
+        public final String id;
+        public final List<String> ssids;
         public final String routerId;
         public final String command;
         public final String label;
         public final String executionMode;
 
-        public TriggerRule(String ssid, String routerId, String command, String label, String executionMode) {
-            this.ssid = ssid;
+        public TriggerRule(String id, List<String> ssids, String routerId, String command, String label, String executionMode) {
+            this.id = id;
+            this.ssids = ssids;
             this.routerId = routerId;
             this.command = command;
             this.label = label;
             this.executionMode = executionMode == null ? EXEC_SSH : executionMode;
+        }
+
+        public boolean matchesSsid(String ssid) {
+            return ssids != null && ssids.contains(ssid);
         }
     }
 
@@ -118,7 +124,7 @@ public class CredentialsStore {
             List<TriggerRule> migratedRules = new ArrayList<TriggerRule>();
             for (TriggerRule r : rules) {
                 String rid = (r.routerId == null || r.routerId.length() == 0) ? newId : r.routerId;
-                migratedRules.add(new TriggerRule(r.ssid, rid, r.command, r.label, r.executionMode));
+                migratedRules.add(new TriggerRule(r.id, r.ssids, rid, r.command, r.label, r.executionMode));
             }
             saveRules(migratedRules);
         }
@@ -186,12 +192,32 @@ public class CredentialsStore {
 
     public List<TriggerRule> getRules() {
         List<TriggerRule> result = new ArrayList<TriggerRule>();
+        boolean needsResave = false;
         try {
             JSONArray arr = new JSONArray(prefs.getString("rules", "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject obj = arr.getJSONObject(i);
+
+                List<String> ssids = new ArrayList<String>();
+                if (obj.has("ssids")) {
+                    JSONArray ssidArr = obj.getJSONArray("ssids");
+                    for (int j = 0; j < ssidArr.length(); j++) {
+                        ssids.add(ssidArr.getString(j));
+                    }
+                } else if (obj.has("ssid")) {
+                    ssids.add(obj.getString("ssid"));
+                    needsResave = true;
+                }
+
+                String id = obj.optString("id", "");
+                if (id.length() == 0) {
+                    id = UUID.randomUUID().toString();
+                    needsResave = true;
+                }
+
                 result.add(new TriggerRule(
-                        obj.getString("ssid"),
+                        id,
+                        ssids,
                         obj.optString("routerId", null),
                         obj.getString("command"),
                         obj.getString("label"),
@@ -199,12 +225,15 @@ public class CredentialsStore {
             }
         } catch (JSONException ignored) {
         }
+        if (needsResave) {
+            saveRules(result);
+        }
         return result;
     }
 
-    public TriggerRule findRule(String ssid) {
+    public TriggerRule findRuleForSsid(String ssid) {
         for (TriggerRule r : getRules()) {
-            if (r.ssid.equals(ssid)) return r;
+            if (r.matchesSsid(ssid)) return r;
         }
         return null;
     }
@@ -214,7 +243,10 @@ public class CredentialsStore {
         for (TriggerRule r : rules) {
             try {
                 JSONObject obj = new JSONObject();
-                obj.put("ssid", r.ssid);
+                obj.put("id", r.id == null ? UUID.randomUUID().toString() : r.id);
+                JSONArray ssidArr = new JSONArray();
+                for (String s : r.ssids) ssidArr.put(s);
+                obj.put("ssids", ssidArr);
                 obj.put("routerId", r.routerId == null ? "" : r.routerId);
                 obj.put("command", r.command);
                 obj.put("label", r.label);
