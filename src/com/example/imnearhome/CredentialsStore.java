@@ -306,4 +306,33 @@ public class CredentialsStore {
     private String readPasswordRaw(String ivKey, String dataKey) {
         return decrypt(prefs.getString(ivKey, null), prefs.getString(dataKey, null));
     }
+
+    // ---------- "Все другие" — лог вообще всех подключений ----------
+
+    public static class CatchAllConfig {
+        public final boolean enabled;
+        public final String routerId; // null/пусто = без отправки по SFTP, только локальный лог
+        public final String remotePath;
+
+        public CatchAllConfig(boolean enabled, String routerId, String remotePath) {
+            this.enabled = enabled;
+            this.routerId = routerId;
+            this.remotePath = remotePath;
+        }
+    }
+
+    public CatchAllConfig getCatchAllConfig() {
+        return new CatchAllConfig(
+                prefs.getBoolean("catchall_enabled", false),
+                prefs.getString("catchall_router_id", null),
+                prefs.getString("catchall_remote_path", "/root/all_connections.txt"));
+    }
+
+    public void saveCatchAllConfig(boolean enabled, String routerId, String remotePath) {
+        prefs.edit()
+                .putBoolean("catchall_enabled", enabled)
+                .putString("catchall_router_id", routerId == null ? "" : routerId)
+                .putString("catchall_remote_path", remotePath)
+                .apply();
+    }
 }

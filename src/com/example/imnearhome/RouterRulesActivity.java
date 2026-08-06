@@ -215,6 +215,8 @@ public class RouterRulesActivity extends Activity {
         layout.addView(UiUtils.header(this, "Сохранённые правила"));
         UiUtils.addSpaced(this, layout, rulesListContainer, 4);
 
+        addCatchAllSection(layout);
+
         ScrollView scrollView = new ScrollView(this);
         scrollView.addView(layout);
         setContentView(scrollView);
@@ -490,5 +492,54 @@ public class RouterRulesActivity extends Activity {
         } catch (Throwable t) {
             Logger.log(this, "РУЧНОЙ ТЕСТ: ошибка ДО запуска: " + t.getClass().getSimpleName() + ": " + t.getMessage());
         }
+    }
+
+    private void addCatchAllSection(LinearLayout layout) {
+        layout.addView(UiUtils.header(this, "Все другие (лог вообще всех подключений)"));
+
+        final CredentialsStore.CatchAllConfig cfg = store.getCatchAllConfig();
+
+        final android.widget.CheckBox enabledCheck = new android.widget.CheckBox(this);
+        enabledCheck.setText("Логировать все подключения, для которых нет своего правила");
+        enabledCheck.setChecked(cfg.enabled);
+        UiUtils.addSpaced(this, layout, enabledCheck, 4);
+
+        TextView pathLabel = new TextView(this);
+        pathLabel.setText("Локальный лог: " + Logger.getAllConnectionsLogPath(this));
+        pathLabel.setTextSize(11);
+        UiUtils.addSpaced(this, layout, pathLabel, 4);
+
+        final Spinner sftpRouterSpinner = new Spinner(this);
+        final List<CredentialsStore.RouterProfile> allRouters = store.getRouters();
+        List<String> routerNames = new ArrayList<String>();
+        routerNames.add("(не отправлять по SFTP, только локальный лог)");
+        for (CredentialsStore.RouterProfile r : allRouters) routerNames.add(r.alias);
+        ArrayAdapter<String> sftpAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, routerNames);
+        sftpAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sftpRouterSpinner.setAdapter(sftpAdapter);
+        for (int i = 0; i < allRouters.size(); i++) {
+            if (allRouters.get(i).id.equals(cfg.routerId)) sftpRouterSpinner.setSelection(i + 1);
+        }
+        UiUtils.addSpaced(this, layout, sftpRouterSpinner, 8);
+
+        final EditText remotePathInput = new EditText(this);
+        remotePathInput.setHint("Путь на роутере, напр. /root/all_connections.txt");
+        remotePathInput.setText(cfg.remotePath);
+        UiUtils.addSpaced(this, layout, remotePathInput, 4);
+
+        Button saveCatchAllBtn = new Button(this);
+        saveCatchAllBtn.setText("Сохранить \"Все другие\"");
+        UiUtils.compact(this, saveCatchAllBtn);
+        saveCatchAllBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int pos = sftpRouterSpinner.getSelectedItemPosition();
+                String routerId = (pos <= 0 || pos > allRouters.size()) ? null : allRouters.get(pos - 1).id;
+                store.saveCatchAllConfig(enabledCheck.isChecked(), routerId, remotePathInput.getText().toString().trim());
+                statusText.setText("Настройки \"Все другие\" сохранены");
+                Logger.log(RouterRulesActivity.this, "Сохранены настройки \"Все другие\": включено=" + enabledCheck.isChecked());
+            }
+        });
+        UiUtils.addSpaced(this, layout, saveCatchAllBtn, 6);
     }
 }

@@ -26,7 +26,7 @@ public class MainMenuActivity extends Activity {
         layout.setPadding(UiUtils.dp(this, 16), UiUtils.dp(this, 16), UiUtils.dp(this, 16), UiUtils.dp(this, 24));
 
         TextView title = new TextView(this);
-        title.setText("Me home  v1.6");
+        title.setText("Me home  v1.7");
         title.setTextSize(22);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         layout.addView(title);

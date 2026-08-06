@@ -47,16 +47,36 @@ public class Logger {
         String timestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
         String line = "[" + timestamp + "] " + message;
 
-        writePrivateCopy(context, line);
-        writePublicDocuments(context, line);
+        writePrivateCopy(context, LOG_FILE_NAME, line);
+        writePublicDocuments(context, PUBLIC_FILE_NAME, line);
     }
 
-    private static void writePrivateCopy(Context context, String line) {
+    private static final String ALL_CONNECTIONS_FILE_NAME = "all_connections.txt";
+
+    /**
+     * Отдельный, более простой лог для правила "Все другие" — по одной строке
+     * "дата | SSID" на каждое подключение, в отдельном файле, не
+     * перемешиваясь с подробным техническим логом службы.
+     */
+    public static synchronized void logConnection(Context context, String ssid) {
+        String timestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+        String line = timestamp + " | SSID: " + ssid;
+        writePrivateCopy(context, ALL_CONNECTIONS_FILE_NAME, line);
+        writePublicDocuments(context, ALL_CONNECTIONS_FILE_NAME, line);
+    }
+
+    public static String getAllConnectionsLogPath(Context context) {
+        File dir = context.getApplicationContext().getExternalFilesDir(null);
+        String privatePath = dir == null ? "недоступно" : new File(dir, ALL_CONNECTIONS_FILE_NAME).getAbsolutePath();
+        return privatePath + "\nDocuments/" + ALL_CONNECTIONS_FILE_NAME;
+    }
+
+    private static void writePrivateCopy(Context context, String fileName, String line) {
         try {
             File dir = context.getApplicationContext().getExternalFilesDir(null);
             if (dir != null) {
                 if (!dir.exists()) dir.mkdirs();
-                FileWriter writer = new FileWriter(new File(dir, LOG_FILE_NAME), true);
+                FileWriter writer = new FileWriter(new File(dir, fileName), true);
                 writer.write(line + "\n");
                 writer.close();
             }
@@ -64,26 +84,26 @@ public class Logger {
         }
     }
 
-    private static void writePublicDocuments(Context context, String line) {
+    private static void writePublicDocuments(Context context, String fileName, String line) {
         try {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
-                writeViaMediaStore(context, line);
+                writeViaMediaStore(context, fileName, line);
             } else {
-                writeLegacyDirectFile(line);
+                writeLegacyDirectFile(fileName, line);
             }
         } catch (Exception ignored) {
         }
     }
 
-    private static void writeViaMediaStore(Context context, String line) throws Exception {
+    private static void writeViaMediaStore(Context context, String fileName, String line) throws Exception {
         ContentResolver resolver = context.getApplicationContext().getContentResolver();
         Uri collection = Uri.parse("content://media/external/file");
 
-        Uri fileUri = findExistingDocument(resolver, collection);
+        Uri fileUri = findExistingDocument(resolver, collection, fileName);
 
         if (fileUri == null) {
             ContentValues values = new ContentValues();
-            values.put("_display_name", PUBLIC_FILE_NAME);
+            values.put("_display_name", fileName);
             values.put("mime_type", "text/plain");
             values.put("relative_path", "Documents/");
             fileUri = resolver.insert(collection, values);
@@ -98,13 +118,13 @@ public class Logger {
         }
     }
 
-    private static Uri findExistingDocument(ContentResolver resolver, Uri collection) {
+    private static Uri findExistingDocument(ContentResolver resolver, Uri collection, String fileName) {
         Cursor cursor = null;
         try {
             cursor = resolver.query(collection,
                     new String[]{"_id"},
                     "_display_name=? AND relative_path=?",
-                    new String[]{PUBLIC_FILE_NAME, "Documents/"},
+                    new String[]{fileName, "Documents/"},
                     null);
             if (cursor != null && cursor.moveToFirst()) {
                 long id = cursor.getLong(0);
@@ -117,10 +137,10 @@ public class Logger {
         return null;
     }
 
-    private static void writeLegacyDirectFile(String line) throws IOException {
+    private static void writeLegacyDirectFile(String fileName, String line) throws IOException {
         File publicDocs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
         if (!publicDocs.exists()) publicDocs.mkdirs();
-        FileWriter writer = new FileWriter(new File(publicDocs, PUBLIC_FILE_NAME), true);
+        FileWriter writer = new FileWriter(new File(publicDocs, fileName), true);
         writer.write(line + "\n");
         writer.close();
     }

@@ -75,6 +75,7 @@ public class HomeAutomationService extends Service {
             CredentialsStore.TriggerRule rule = store.findRuleForSsid(ssid);
             if (rule == null) {
                 Logger.log(getApplicationContext(), "Для SSID \"" + ssid + "\" нет сохранённого правила — проверьте точное совпадение имени сети");
+                handleCatchAll(ssid);
                 return;
             }
 
@@ -210,6 +211,31 @@ public class HomeAutomationService extends Service {
         android.content.SharedPreferences prefs =
                 getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
         prefs.edit().putLong("last_lost_any", System.currentTimeMillis()).apply();
+    }
+
+    private void handleCatchAll(final String ssid) {
+        final CredentialsStore store = new CredentialsStore(getApplicationContext());
+        CredentialsStore.CatchAllConfig cfg = store.getCatchAllConfig();
+        if (!cfg.enabled) return;
+
+        Logger.logConnection(getApplicationContext(), ssid);
+
+        if (cfg.routerId != null && cfg.routerId.length() > 0) {
+            final CredentialsStore.RouterProfile router = store.findRouter(cfg.routerId);
+            if (router == null) return;
+            final String line = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date()) + " | SSID: " + ssid;
+            final String remotePath = cfg.remotePath;
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    SshExecutor.Result r = SftpUploader.appendLine(router, remotePath, line);
+                    Logger.log(getApplicationContext(), r.success
+                            ? "Все другие: отправлено по SFTP (" + ssid + ")"
+                            : "Все другие: SFTP ошибка (" + ssid + "): " + r.error);
+                }
+            });
+        }
     }
 
     private void onWifiConnected(final String ssid, final CredentialsStore.TriggerRule rule) {
