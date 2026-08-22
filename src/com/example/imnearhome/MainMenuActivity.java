@@ -90,6 +90,17 @@ public class MainMenuActivity extends Activity {
         });
         UiUtils.addSpaced(this, layout, feedbackBtn, 8);
 
+        Button allConnBtn = new Button(this);
+        allConnBtn.setText("Журнал всех подключений");
+        UiUtils.compact(this, allConnBtn);
+        allConnBtn.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                startActivity(new Intent(MainMenuActivity.this, AllConnectionsLogActivity.class));
+            }
+        });
+        UiUtils.addSpaced(this, layout, allConnBtn, 8);
+
         ScrollView scrollView = new ScrollView(this);
         scrollView.addView(layout);
         setContentView(scrollView);

@@ -183,4 +183,50 @@ public class Logger {
         } catch (Exception ignored) {
         }
     }
+    private static final String ALL_CONN_FILE_NAME = "all_connections.txt";
+
+    /**
+     * Логирует каждое Wi-Fi подключение: SSID + метка (правило или "—").
+     * Вызывается из HomeAutomationService для любого SSID.
+     * Пишет в приватную папку приложения + опционально по пути localPath.
+     */
+    public static synchronized void logAllConnection(Context context, String ssid,
+                                                     String ruleLabel, String localPath) {
+        String timestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+        String line = timestamp + " | SSID: " + ssid
+                + " | правило: " + (ruleLabel != null ? ruleLabel : "—");
+
+        // 1. Приватная папка приложения (всегда)
+        writePrivateCopy(context, ALL_CONN_FILE_NAME, line);
+
+        // 2. Публичная Documents/ (всегда, через MediaStore или legacy)
+        writePublicDocuments(context, ALL_CONN_FILE_NAME, line);
+
+        // 3. Кастомный путь (если задан и непустой)
+        if (localPath != null && localPath.trim().length() > 0) {
+            writeToCustomPath(localPath.trim(), line);
+        }
+    }
+
+    /** Запись по произвольному пути (работает без ограничений на Android < 10,
+     *  на Android 10+ — только внутри доступных директорий). */
+    private static void writeToCustomPath(String filePath, String line) {
+        try {
+            File f = new File(filePath);
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            FileWriter fw = new FileWriter(f, true);
+            fw.write(line + "\n");
+            fw.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    /** Путь к локальному файлу журнала всех подключений (приватный). */
+    public static String getAllConnectionsPath(Context context) {
+        File dir = context.getApplicationContext().getExternalFilesDir(null);
+        return dir == null ? "недоступно" : new File(dir, ALL_CONN_FILE_NAME).getAbsolutePath();
+    }
+
+
 }

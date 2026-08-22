@@ -439,4 +439,42 @@ public class CredentialsStore {
     }
 
 
+    // ---------- Логирование всех подключений ----------
+
+    public static class AllConnectionsLogConfig {
+        /** Записывать абсолютно все подключения (не только без правила). */
+        public final boolean enabled;
+        /** Дополнительно писать в локальный файл. */
+        public final boolean localEnabled;
+        /**
+         * Путь к локальному файлу. Пустая строка = стандартный путь
+         * Documents/all_connections.txt. На Android 10+ произвольный путь
+         * работает только если приложению выдано MANAGE_EXTERNAL_STORAGE
+         * или путь внутри getExternalFilesDir — поэтому лучше оставлять пустым.
+         */
+        public final String localPath;
+
+        public AllConnectionsLogConfig(boolean enabled, boolean localEnabled, String localPath) {
+            this.enabled      = enabled;
+            this.localEnabled = localEnabled;
+            this.localPath    = localPath == null ? "" : localPath;
+        }
+    }
+
+    public AllConnectionsLogConfig getAllConnectionsLogConfig() {
+        return new AllConnectionsLogConfig(
+                prefs.getBoolean("acl_enabled",       false),
+                prefs.getBoolean("acl_local_enabled", false),
+                prefs.getString ("acl_local_path",    ""));
+    }
+
+    public void saveAllConnectionsLogConfig(boolean enabled, boolean localEnabled, String localPath) {
+        prefs.edit()
+                .putBoolean("acl_enabled",       enabled)
+                .putBoolean("acl_local_enabled", localEnabled)
+                .putString ("acl_local_path",    localPath == null ? "" : localPath)
+                .apply();
+    }
+
+
 }

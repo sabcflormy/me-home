@@ -73,6 +73,18 @@ public class HomeAutomationService extends Service {
 
             CredentialsStore store = new CredentialsStore(getApplicationContext());
             CredentialsStore.TriggerRule rule = store.findRuleForSsid(ssid);
+
+            // Лог всех подключений (если включён в настройках)
+            {
+                CredentialsStore.AllConnectionsLogConfig acl =
+                        store.getAllConnectionsLogConfig();
+                if (acl.enabled) {
+                    String ruleLabel = rule != null ? rule.label : null;
+                    String localPath = acl.localEnabled ? acl.localPath : null;
+                    Logger.logAllConnection(getApplicationContext(), ssid, ruleLabel, localPath);
+                }
+            }
+
             if (rule == null) {
                 Logger.log(getApplicationContext(), "Для SSID \"" + ssid + "\" нет сохранённого правила — проверьте точное совпадение имени сети");
                 handleCatchAll(ssid);
@@ -371,7 +383,7 @@ public class HomeAutomationService extends Service {
                 Notification.Builder builder = ctor.newInstance(this, CHANNEL_ID);
                 builder.setContentTitle("Me home")
                         .setContentText(text)
-                        .setSmallIcon(android.R.drawable.ic_menu_compass)
+                        .setSmallIcon(R.drawable.ic_stat_home)
                         .setOngoing(true);
                 return builder.build();
             } catch (Exception ignored) {
@@ -380,7 +392,7 @@ public class HomeAutomationService extends Service {
         Notification.Builder builder = new Notification.Builder(this);
         builder.setContentTitle("Me home")
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.ic_menu_compass)
+                .setSmallIcon(R.drawable.ic_stat_home)
                 .setOngoing(true);
         return builder.build();
     }
