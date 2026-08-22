@@ -208,6 +208,7 @@ public class HomeAutomationService extends Service {
     }
 
     private void markLostNow() {
+        FeedbackPlayer.onWifiLost(getApplicationContext());
         android.content.SharedPreferences prefs =
                 getApplicationContext().getSharedPreferences("trigger_state", Context.MODE_PRIVATE);
         prefs.edit().putLong("last_lost_any", System.currentTimeMillis()).apply();
@@ -270,6 +271,9 @@ public class HomeAutomationService extends Service {
                 updateNotification(result.success
                         ? "Выполнено: " + rule.label
                         : "Ошибка (\"" + rule.label + "\"): " + result.error);
+                if (result.success) {
+                    FeedbackPlayer.onRuleSuccess(getApplicationContext(), rule.id);
+                }
 
                 // Локальное выполнение не зависит от сети — если оно не удалось,
                 // это не проблема связи, повтор "когда появится интернет" не поможет.

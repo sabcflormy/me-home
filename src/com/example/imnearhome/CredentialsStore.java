@@ -335,4 +335,108 @@ public class CredentialsStore {
                 .putString("catchall_remote_path", remotePath)
                 .apply();
     }
+    // ---------- Звук и вибрация (FeedbackConfig) ----------
+
+    public static class FeedbackConfig {
+        // Звук успеха
+        public final boolean soundSuccessEnabled;
+        public final String  soundSuccessUri;
+        public final int     soundSuccessVolume;     // 0-100
+        public final boolean soundSuccessScreenOffOnly;
+        // Звук потери сети
+        public final boolean soundLostEnabled;
+        public final String  soundLostUri;
+        public final int     soundLostVolume;        // 0-100
+        public final boolean soundLostScreenOffOnly;
+        // Вибрация
+        public final boolean vibrateEnabled;
+        public final int     pulseDurationMs;
+        public final int     dutyCyclePercent;       // пауза = pulseDuration * duty/100
+        public final int     pulseCount;             // импульсов в серии
+        public final int     pauseBetweenSeriesMs;
+        public final int     seriesCount;
+        public final boolean vibrateScreenOffOnly;
+
+        public FeedbackConfig(
+                boolean soundSuccessEnabled, String soundSuccessUri,
+                int soundSuccessVolume, boolean soundSuccessScreenOffOnly,
+                boolean soundLostEnabled, String soundLostUri,
+                int soundLostVolume, boolean soundLostScreenOffOnly,
+                boolean vibrateEnabled, int pulseDurationMs,
+                int dutyCyclePercent, int pulseCount,
+                int pauseBetweenSeriesMs, int seriesCount,
+                boolean vibrateScreenOffOnly) {
+            this.soundSuccessEnabled      = soundSuccessEnabled;
+            this.soundSuccessUri          = soundSuccessUri;
+            this.soundSuccessVolume       = soundSuccessVolume;
+            this.soundSuccessScreenOffOnly= soundSuccessScreenOffOnly;
+            this.soundLostEnabled         = soundLostEnabled;
+            this.soundLostUri             = soundLostUri;
+            this.soundLostVolume          = soundLostVolume;
+            this.soundLostScreenOffOnly   = soundLostScreenOffOnly;
+            this.vibrateEnabled           = vibrateEnabled;
+            this.pulseDurationMs          = pulseDurationMs;
+            this.dutyCyclePercent         = dutyCyclePercent;
+            this.pulseCount               = pulseCount;
+            this.pauseBetweenSeriesMs     = pauseBetweenSeriesMs;
+            this.seriesCount              = seriesCount;
+            this.vibrateScreenOffOnly     = vibrateScreenOffOnly;
+        }
+    }
+
+    public FeedbackConfig getFeedbackConfig() {
+        return new FeedbackConfig(
+                prefs.getBoolean("fb_snd_success_on",   false),
+                prefs.getString ("fb_snd_success_uri",  ""),
+                prefs.getInt    ("fb_snd_success_vol",  80),
+                prefs.getBoolean("fb_snd_success_soff", false),
+                prefs.getBoolean("fb_snd_lost_on",      false),
+                prefs.getString ("fb_snd_lost_uri",     ""),
+                prefs.getInt    ("fb_snd_lost_vol",     80),
+                prefs.getBoolean("fb_snd_lost_soff",    false),
+                prefs.getBoolean("fb_vib_on",           false),
+                prefs.getInt    ("fb_vib_pulse_ms",     200),
+                prefs.getInt    ("fb_vib_duty_pct",     50),
+                prefs.getInt    ("fb_vib_pulses",       3),
+                prefs.getInt    ("fb_vib_pause_ms",     800),
+                prefs.getInt    ("fb_vib_series",       1),
+                prefs.getBoolean("fb_vib_soff",         false));
+    }
+
+    public void saveFeedbackConfig(FeedbackConfig c) {
+        prefs.edit()
+                .putBoolean("fb_snd_success_on",   c.soundSuccessEnabled)
+                .putString ("fb_snd_success_uri",  c.soundSuccessUri   == null ? "" : c.soundSuccessUri)
+                .putInt    ("fb_snd_success_vol",  c.soundSuccessVolume)
+                .putBoolean("fb_snd_success_soff", c.soundSuccessScreenOffOnly)
+                .putBoolean("fb_snd_lost_on",      c.soundLostEnabled)
+                .putString ("fb_snd_lost_uri",     c.soundLostUri      == null ? "" : c.soundLostUri)
+                .putInt    ("fb_snd_lost_vol",      c.soundLostVolume)
+                .putBoolean("fb_snd_lost_soff",    c.soundLostScreenOffOnly)
+                .putBoolean("fb_vib_on",           c.vibrateEnabled)
+                .putInt    ("fb_vib_pulse_ms",     c.pulseDurationMs)
+                .putInt    ("fb_vib_duty_pct",     c.dutyCyclePercent)
+                .putInt    ("fb_vib_pulses",       c.pulseCount)
+                .putInt    ("fb_vib_pause_ms",     c.pauseBetweenSeriesMs)
+                .putInt    ("fb_vib_series",       c.seriesCount)
+                .putBoolean("fb_vib_soff",         c.vibrateScreenOffOnly)
+                .apply();
+    }
+
+    /** URI индивидуального звука правила (переопределяет общий звук успеха). */
+    public String getRuleSoundUri(String ruleId) {
+        if (ruleId == null || ruleId.length() == 0) return null;
+        return prefs.getString("fb_rule_snd_" + ruleId, null);
+    }
+
+    public void setRuleSoundUri(String ruleId, String uri) {
+        if (ruleId == null || ruleId.length() == 0) return;
+        if (uri == null || uri.length() == 0) {
+            prefs.edit().remove("fb_rule_snd_" + ruleId).apply();
+        } else {
+            prefs.edit().putString("fb_rule_snd_" + ruleId, uri).apply();
+        }
+    }
+
+
 }

@@ -79,6 +79,17 @@ public class MainMenuActivity extends Activity {
         });
         UiUtils.addSpaced(this, layout, logBtn, 8);
 
+        Button feedbackBtn = new Button(this);
+        feedbackBtn.setText("Звук и вибрация");
+        UiUtils.compact(this, feedbackBtn);
+        feedbackBtn.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                startActivity(new Intent(MainMenuActivity.this, FeedbackActivity.class));
+            }
+        });
+        UiUtils.addSpaced(this, layout, feedbackBtn, 8);
+
         ScrollView scrollView = new ScrollView(this);
         scrollView.addView(layout);
         setContentView(scrollView);
