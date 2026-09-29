@@ -1,4 +1,5 @@
 package com.example.imnearhome;
+import android.content.Intent;
 
 import android.app.Activity;
 import android.graphics.drawable.GradientDrawable;
@@ -37,6 +38,9 @@ public class RouterRulesActivity extends Activity {
     private final ExecutorService testExecutor = Executors.newSingleThreadExecutor();
 
     private EditText ssidInput, commandInput, labelInput;
+    private TextView tvRuleSound;
+    private String   workingRuleSoundUri = "";
+    private static final int REQ_RULE_SOUND = 77;
     private Spinner routerSpinner;
     private RadioGroup executionModeGroup;
     private RadioButton sshRadio, localRadio;
@@ -99,6 +103,11 @@ public class RouterRulesActivity extends Activity {
 
         labelInput = new EditText(this);
         labelInput.setHint("Название правила (для уведомления)");
+
+        tvRuleSound = new TextView(this);
+        tvRuleSound.setTextSize(12);
+        tvRuleSound.setTextColor(0xFF666666);
+        tvRuleSound.setText("Индивидуальный звук: не выбран");
 
         statusText = new TextView(this);
         statusText.setTextSize(13);
@@ -164,6 +173,7 @@ public class RouterRulesActivity extends Activity {
                 if (!replaced) rules.add(newRule);
 
                 store.saveRules(rules);
+                store.setRuleSoundUri(ruleId, workingRuleSoundUri);
                 statusText.setText((replaced ? "Правило обновлено: " : "Правило добавлено: ") + label);
                 Logger.log(RouterRulesActivity.this, (replaced ? "Изменено правило \"" : "Добавлено правило \"") + label
                         + "\" для SSID: " + workingSsids);
@@ -208,6 +218,40 @@ public class RouterRulesActivity extends Activity {
         UiUtils.addSpaced(this, layout, routerSpinner, 4);
         UiUtils.addSpaced(this, layout, commandInput, 8);
         UiUtils.addSpaced(this, layout, labelInput, 4);
+
+        // Выбор индивидуального звука для правила
+        UiUtils.addSpaced(this, layout, tvRuleSound, 2);
+        android.widget.LinearLayout ruleRow = new android.widget.LinearLayout(this);
+        ruleRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        Button btnRuleSound = new Button(this);
+        btnRuleSound.setText("Звук правила...");
+        UiUtils.compact(this, btnRuleSound);
+        btnRuleSound.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Intent si = new Intent(RouterRulesActivity.this, SoundPickerActivity.class);
+                si.putExtra(SoundPickerActivity.EXTRA_TITLE, "Звук для правила");
+                si.putExtra(SoundPickerActivity.EXTRA_CURRENT, workingRuleSoundUri);
+                startActivityForResult(si, REQ_RULE_SOUND);
+            }
+        });
+        Button btnTestRuleSound = new Button(this);
+        btnTestRuleSound.setText("▶");
+        UiUtils.compact(this, btnTestRuleSound);
+        btnTestRuleSound.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (workingRuleSoundUri.length() == 0) {
+                    android.widget.Toast.makeText(RouterRulesActivity.this, "Звук не выбран", android.widget.Toast.LENGTH_SHORT).show();
+                } else {
+                    FeedbackPlayer.testSound(RouterRulesActivity.this, workingRuleSoundUri);
+                }
+            }
+        });
+        android.widget.LinearLayout.LayoutParams rrGrow = new android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        rrGrow.rightMargin = 8;
+        ruleRow.addView(btnRuleSound, rrGrow);
+        ruleRow.addView(btnTestRuleSound);
+        UiUtils.addSpaced(this, layout, ruleRow, 8);
+
         UiUtils.addSpaced(this, layout, addRuleBtn, 6);
         UiUtils.addSpaced(this, layout, cancelEditBtn, 6);
         UiUtils.addSpaced(this, layout, statusText, 6);
@@ -302,6 +346,8 @@ public class RouterRulesActivity extends Activity {
     private void resetForm() {
         editingRuleId = null;
         workingSsids.clear();
+        workingRuleSoundUri = "";
+        tvRuleSound.setText("Индивидуальный звук: не выбран");
         ssidInput.getText().clear();
         commandInput.getText().clear();
         labelInput.getText().clear();
@@ -313,6 +359,10 @@ public class RouterRulesActivity extends Activity {
 
     private void startEditing(CredentialsStore.TriggerRule rule) {
         editingRuleId = rule.id;
+        workingRuleSoundUri = store.getRuleSoundUri(rule.id);
+        if (workingRuleSoundUri == null) workingRuleSoundUri = "";
+        tvRuleSound.setText(workingRuleSoundUri.length() == 0 ? "Индивидуальный звук: не выбран"
+                : "Звук: " + friendlySoundUri(workingRuleSoundUri));
         workingSsids.clear();
         workingSsids.addAll(rule.ssids);
         commandInput.setText(rule.command);
@@ -542,4 +592,25 @@ public class RouterRulesActivity extends Activity {
         });
         UiUtils.addSpaced(this, layout, saveCatchAllBtn, 6);
     }
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_RULE_SOUND && resultCode == RESULT_OK && data != null) {
+            workingRuleSoundUri = data.getStringExtra(Intent.EXTRA_TEXT);
+            if (workingRuleSoundUri == null) workingRuleSoundUri = "";
+            tvRuleSound.setText(workingRuleSoundUri.length() == 0 ? "Индивидуальный звук: не выбран"
+                    : "Звук: " + friendlySoundUri(workingRuleSoundUri));
+        }
+    }
+
+
+    private String friendlySoundUri(String uri) {
+        if (uri == null || uri.length() == 0) return "не выбран";
+        String n = BuiltinSounds.nameForUri(uri);
+        if (n != null) return "Встроенный: " + n;
+        int s = uri.lastIndexOf('/');
+        return (s >= 0 && s < uri.length()-1) ? uri.substring(s+1) : uri;
+    }
+
+
 }
