@@ -3,3 +3,6 @@ out/
 *.class
 *.dex
 *.apk
+build/
+.gradle/
+local.properties
