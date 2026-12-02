@@ -10,8 +10,8 @@ android {
         applicationId 'com.example.imnearhome'
         minSdk 26
         targetSdk 26
-        versionCode 11
-        versionName '2.0'
+        versionCode 12
+        versionName '2.1'
     }
 
     // Сохраняем прежнюю раскладку репозитория: манифест, src и res лежат в корне.
